@@ -2,7 +2,7 @@ import json
 import logging
 import os
 import tarfile
-from typing import IO
+from typing import IO, cast
 from xml.sax.saxutils import escape
 
 import lxml.etree as ET
@@ -16,13 +16,13 @@ from .exceptions import (
     DocxFilenameNotFoundException,
     FileNotFoundException,
 )
-from .parser_metadata import validate_document_processing_metadata
 
 logger = logging.getLogger("ingester")
 logger.setLevel(logging.DEBUG)
 
 
 def extract_metadata(tar: tarfile.TarFile, consignment_reference: str) -> DocumentProcessingMetadata:
+    """Decode metadata without schema validation; parser failures can have incomplete metadata."""
     te_metadata_file = None
     decoder = json.decoder.JSONDecoder()
     for member in tar.getmembers():
@@ -32,7 +32,7 @@ def extract_metadata(tar: tarfile.TarFile, consignment_reference: str) -> Docume
     if te_metadata_file is None:
         raise FileNotFoundException(f"Metadata file not found. Consignment Ref: {consignment_reference}")
     decoded = decoder.decode(te_metadata_file.read().decode("utf-8"))
-    return validate_document_processing_metadata(decoded, consignment_reference=consignment_reference)
+    return cast(DocumentProcessingMetadata, decoded)
 
 
 def copy_file(

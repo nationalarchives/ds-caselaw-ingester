@@ -2,11 +2,12 @@ import io
 import json
 import os
 import tarfile
-from unittest.mock import patch
+from unittest.mock import Mock, PropertyMock, patch
 
 import pytest
+from caselawclient.models.parser_logs import ParserLog
 
-from src.ds_caselaw_ingester import file_helpers
+from src.ds_caselaw_ingester import file_helpers, ingester
 from src.ds_caselaw_ingester.exceptions import InvalidMetadataException
 from src.ds_caselaw_ingester.parser_metadata import validate_document_processing_metadata
 
@@ -14,6 +15,8 @@ TDR_TARBALL_PATH = os.path.join(
     os.path.dirname(__file__),
     "../aws_examples/s3/te-editorial-out-int/TDR-2022-DNWR.tar.gz",
 )
+
+JUDGMENT_XML = b'<akomaNtoso xmlns="http://docs.oasis-open.org/legaldocml/ns/akn/3.0"><judgment/></akomaNtoso>'
 
 
 def minimal_valid_metadata() -> dict:
@@ -101,22 +104,14 @@ class TestValidateDocumentProcessingMetadata:
             validate_document_processing_metadata(data, consignment_reference="TEST-9")
 
 
-class TestExtractMetadataValidation:
-    def test_extract_metadata_succeeds_when_tarball_contains_valid_metadata(self):
-        with (
-            tarfile.open(TDR_TARBALL_PATH, mode="r") as tar,
-            patch(
-                "src.ds_caselaw_ingester.file_helpers.validate_document_processing_metadata",
-                wraps=validate_document_processing_metadata,
-            ) as validate,
-        ):
+class TestExtractMetadata:
+    def test_extract_metadata_returns_valid_metadata(self):
+        with tarfile.open(TDR_TARBALL_PATH, mode="r") as tar:
             result = file_helpers.extract_metadata(tar, "TDR-2022-DNWR")
 
-        validate.assert_called_once()
-        assert validate.call_args.kwargs["consignment_reference"] == "TDR-2022-DNWR"
         assert result["parameters"]["PARSER"]["documentType"] == "judgment"
 
-    def test_extract_metadata_rejects_invalid_metadata_in_tar(self, tmp_path):
+    def test_extract_metadata_preserves_incomplete_metadata_in_tar(self, tmp_path):
         metadata = json.dumps({"parameters": {"PARSER": {}}}).encode("utf-8")
         metadata_name = "CONSIGN/CONSIGN-metadata.json"
         tar_path = tmp_path / "invalid-metadata.tar.gz"
@@ -125,8 +120,68 @@ class TestExtractMetadataValidation:
             info.size = len(metadata)
             tar.addfile(info, io.BytesIO(metadata))
 
+        with tarfile.open(tar_path, mode="r") as tar:
+            assert file_helpers.extract_metadata(tar, "CONSIGN") == {"parameters": {"PARSER": {}}}
+
+
+class TestIngestMetadataValidation:
+    @pytest.mark.parametrize("xml", [None, b"<broken", b"<error>Parser failed</error>"])
+    @pytest.mark.parametrize("parser_metadata", [None, {}, {"documentType": "unknown"}])
+    def test_parser_errors_do_not_require_valid_parser_metadata(self, tmp_path, xml, parser_metadata):
+        metadata = minimal_valid_metadata()
+        if parser_metadata is None:
+            del metadata["parameters"]["PARSER"]
+        else:
+            metadata["parameters"]["PARSER"] = parser_metadata
+
+        ingest = self.make_ingest(tmp_path, metadata, xml)
+
+        assert ingest.ingested_document_type is ParserLog
+        assert ingest.metadata == metadata
+        assert ingest.extracted_ncn is None
+        assert ingest.metadata_object.trimmed_uri is None
+
+    def test_non_error_xml_requires_valid_metadata(self, tmp_path):
+        metadata = minimal_valid_metadata()
+        metadata["parameters"]["PARSER"] = {}
+
+        with pytest.raises(InvalidMetadataException, match="documentType"):
+            self.make_ingest(tmp_path, metadata, JUDGMENT_XML)
+
+    def test_non_error_xml_accepts_valid_metadata(self, tmp_path):
+        metadata = minimal_valid_metadata()
+
+        ingest = self.make_ingest(tmp_path, metadata, JUDGMENT_XML)
+
+        assert ingest.metadata == metadata
+
+    @staticmethod
+    def make_ingest(tmp_path, metadata, xml):
+        tar_path = tmp_path / "consignment.tar.gz"
+        files = {
+            "CONSIGN/CONSIGN-metadata.json": json.dumps(metadata).encode("utf-8"),
+            "CONSIGN/parser.log": b"Parser failed",
+        }
+        if xml is not None:
+            files["CONSIGN/test.xml"] = xml
+        with tarfile.open(tar_path, "w:gz") as tar:
+            for name, contents in files.items():
+                info = tarfile.TarInfo(name=name)
+                info.size = len(contents)
+                tar.addfile(info, io.BytesIO(contents))
+
+        message = Mock()
+        message.get_consignment_reference.return_value = "CONSIGN"
         with (
-            tarfile.open(tar_path, mode="r") as tar,
-            pytest.raises(InvalidMetadataException, match="Consignment Ref: CONSIGN"),
+            tarfile.open(tar_path, "r") as tar,
+            patch.object(ingester.Ingest, "database_location", new_callable=PropertyMock, return_value=("uuid", False)),
         ):
-            file_helpers.extract_metadata(tar, "CONSIGN")
+            return ingester.Ingest(
+                message=message,
+                tarfile_reader=tar,
+                destination_bucket="bucket",
+                destination_tar_filename=str(tar_path),
+                api_client=Mock(),
+                s3_client=Mock(),
+                lambda_context={"aws_request_id": "test-request-id"},
+            )

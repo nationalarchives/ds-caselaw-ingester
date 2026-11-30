@@ -48,6 +48,7 @@ from .file_helpers import (
     modify_filename,
     store_file,
 )
+from .parser_metadata import validate_document_processing_metadata
 
 IDENTIFIER_CLASS_LOOKUP: dict[type[Document], type[Identifier] | None] = {
     PressSummary: PressSummaryRelatedNCNIdentifier,
@@ -139,7 +140,7 @@ class Metadata:
     @property
     def trimmed_uri(self) -> DocumentURIString | None:
         """The NCN-based URI the parser believes the document should be discoverable at"""
-        raw_uri = self.parameters["PARSER"].get("uri", "")
+        raw_uri = self.parameters.get("PARSER", {}).get("uri", "")
         if raw_uri:
             return DocumentURIString(raw_uri.replace("https://caselaw.nationalarchives.gov.uk/id/", ""))
         else:
@@ -201,12 +202,18 @@ class Ingest:
         self.local_tarfile_reader = tarfile_reader
 
         self.metadata = extract_metadata(self.local_tarfile_reader, self.consignment_reference)
-        self.extracted_ncn = self.metadata["parameters"]["PARSER"].get("cite")
         tre_reference = self.metadata["parameters"]["TRE"]["reference"]
 
         self.message.update_consignment_reference(tre_reference)
         self.xml_file_name = self.metadata["parameters"]["TRE"]["payload"]["xml"]
         self.xml = get_best_xml(self.local_tarfile_reader, self.xml_file_name, self.consignment_reference)
+        # Parser failures lack valid parser metadata. Classify the XML before validating it.
+        if self.ingested_document_type is not ParserLog:
+            self.metadata = validate_document_processing_metadata(
+                self.metadata,
+                consignment_reference=self.consignment_reference,
+            )
+        self.extracted_ncn = self.metadata["parameters"].get("PARSER", {}).get("cite")
         self.uri, self.exists_in_database = self.database_location
         logger.info(f"Ingesting document {self.uri} with NCN {self.extracted_ncn} and TRE reference {tre_reference}")
 

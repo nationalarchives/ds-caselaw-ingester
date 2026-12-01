@@ -197,6 +197,21 @@ class TestDatabaseLocation:
         assert str(uri) == "d-a1b2c3"
         assert exists is False
 
+    def test_multiple_ncn_matches_raise_before_uri_is_assigned(self, v2_ingest):
+        # During __init__, database_location is evaluated before self.uri is assigned.
+        del v2_ingest.uri
+        v2_ingest.metadata["parameters"]["PARSER"].pop("uri", None)
+        v2_ingest.extracted_ncn = "[2030] UKSC 999"
+        v2_ingest.api_client.resolve_from_identifier_value.return_value = IdentifierResolutionsFactory.build(
+            [
+                IdentifierResolutionFactory.build(document_uri="/d-first.xml"),
+                IdentifierResolutionFactory.build(document_uri="/d-second.xml"),
+            ],
+        )
+
+        with pytest.raises(exceptions.MultipleResolutionsFoundError, match=r"NCN \[2030\] UKSC 999"):
+            _ = v2_ingest.database_location
+
     @patch("src.ds_caselaw_ingester.ingester.Metadata.trimmed_uri", new_callable=PropertyMock, return_value="uri")
     def test_yy_parser_uri_and_doc_in_marklogic(self, trimmed, v2_ingest):
         v2_ingest.api_client.resolve_from_identifier_slug.return_value = [

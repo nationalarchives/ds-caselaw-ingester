@@ -499,7 +499,9 @@ class Ingest:
             return resolutions[0].document_uri.as_document_uri()
 
         if len(resolutions) > 1:
-            raise MultipleResolutionsFoundError(f"Multiple resolutions for {self.uri} already, before ingest!")
+            raise MultipleResolutionsFoundError(
+                f"Multiple resolutions for NCN {self.extracted_ncn} already, before ingest!",
+            )
 
         return None
 

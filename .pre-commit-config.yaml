@@ -36,7 +36,7 @@ repos:
           - types-python-dateutil==2.9.0.20261122
           - types-pytz==2026.6.0.20261122
           - types-lxml==2026.2.16
-          - boto3-stubs[s3,sns]==1.44.15
+          - boto3-stubs[s3,sns]==1.44.16
           - ds-caselaw-marklogic-api-client==51.0.3
           - ds-caselaw-utils==5.3.0
           - aws-lambda-powertools==3.41.0

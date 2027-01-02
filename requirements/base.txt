@@ -11,5 +11,5 @@ aws-lambda-powertools==3.42.2
 
 mypy-boto3-s3==1.45.0
 mypy-boto3-sns==1.45.0
-python-dotenv==1.2.4
+python-dotenv==1.2.5
 jsonschema[format-nongpl]==4.26.0
